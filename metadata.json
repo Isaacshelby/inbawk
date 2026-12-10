@@ -1,0 +1,6 @@
+{
+  "name": "Royal Spades",
+  "description": "Online multiplayer trick-taking card game for 3 to 8 players featuring compulsory Ace of Spades start, void-suit freedom, and vanishing tied tricks.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
