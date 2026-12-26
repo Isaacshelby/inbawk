@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createServer as createViteServer } from 'vite';
 import {
+  BlindPickInfo,
   Card,
   ClientGameState,
   ClientMessage,
@@ -19,12 +20,15 @@ import {
   ACE_OF_SPADES_ID,
   SUIT_LABELS,
   SUIT_SYMBOLS,
-  chooseBotCard,
+  chooseBotCards,
   computeRankings,
   dealDeckEqually,
+  extractRoomCode,
   getLegalCardIds,
+  getVoidSets,
   resolveTrick,
   sortHand,
+  validatePlayCards,
 } from './src/shared/gameEngine';
 
 interface ServerPlayer {
@@ -39,6 +43,8 @@ interface ServerPlayer {
   ws: WebSocket | null;
   hand: Card[];
   pickupsCount: number;
+  finished: boolean;
+  finishPosition: number | null;
 }
 
 interface ServerRoom {
@@ -51,14 +57,18 @@ interface ServerRoom {
   currentTurnIndex: number | null;
   startingPlayerId: string | null;
   trickLeaderSeatIndex: number | null;
+  trickParticipantIds: string[];
   currentTrick: TrickPlay[];
   lastResolution: TrickResolution | null;
+  blindPick: BlindPickInfo | null;
   roundNumber: number;
+  nextFinishOrder: number;
   suitLeadCounts: Record<Suit, number>;
   voidSuitsByPlayer: Record<string, Suit[]>;
   resolutionTimer: NodeJS.Timeout | null;
   botTimer: NodeJS.Timeout | null;
   cleanupTimer: NodeJS.Timeout | null;
+  lobbyDisconnectTimers: Map<string, NodeJS.Timeout>;
 }
 
 interface SocketMeta {
@@ -117,6 +127,18 @@ function clearRoomTimers(room: ServerRoom): void {
     clearTimeout(room.cleanupTimer);
     room.cleanupTimer = null;
   }
+  for (const timer of room.lobbyDisconnectTimers.values()) {
+    clearTimeout(timer);
+  }
+  room.lobbyDisconnectTimers.clear();
+}
+
+function clearLobbyDisconnectTimer(room: ServerRoom, playerId: string): void {
+  const existingTimer = room.lobbyDisconnectTimers.get(playerId);
+  if (existingTimer) {
+    clearTimeout(existingTimer);
+    room.lobbyDisconnectTimers.delete(playerId);
+  }
 }
 
 function scheduleCleanupIfEmpty(room: ServerRoom): void {
@@ -140,6 +162,32 @@ function scheduleCleanupIfEmpty(room: ServerRoom): void {
   }
 }
 
+function findNextActiveSeat(room: ServerRoom, fromSeat: number): number | null {
+  const total = room.players.length;
+  for (let offset = 1; offset <= total; offset++) {
+    const idx = (fromSeat + offset) % total;
+    const p = room.players[idx];
+    if (p && !p.finished && p.hand.length > 0) {
+      return idx;
+    }
+  }
+  return null;
+}
+
+function findNextParticipantSeat(room: ServerRoom, fromSeat: number): number | null {
+  const total = room.players.length;
+  const participantSet = new Set(room.trickParticipantIds);
+  const playedSet = new Set(room.currentTrick.map((t) => t.playerId));
+  for (let offset = 1; offset <= total; offset++) {
+    const idx = (fromSeat + offset) % total;
+    const p = room.players[idx];
+    if (p && participantSet.has(p.id) && !playedSet.has(p.id)) {
+      return idx;
+    }
+  }
+  return null;
+}
+
 function buildStatusMessage(room: ServerRoom, viewer: ServerPlayer): string {
   if (room.phase === 'LOBBY') {
     const missing = room.maxPlayers - room.players.length;
@@ -152,9 +200,19 @@ function buildStatusMessage(room: ServerRoom, viewer: ServerPlayer): string {
   if (room.phase === 'ACE_OF_SPADES_START') {
     const starter = room.players.find((p) => p.seatIndex === room.currentTurnIndex);
     if (starter?.id === viewer.id) {
-      return 'You hold the Ace of Spades — select ♠A to start the game';
+      return 'You hold the Ace of Spades — slide ♠A up to start';
     }
     return `Waiting for ${starter?.name ?? 'starting player'} to play the Ace of Spades (♠A)`;
+  }
+
+  if (room.phase === 'BLIND_PICK' && room.blindPick) {
+    if (room.blindPick.pickerId === viewer.id) {
+      return `You played the higher card with 1 card left — pick 1 hidden card from ${room.blindPick.targetName}`;
+    }
+    if (room.blindPick.targetId === viewer.id) {
+      return `${room.blindPick.pickerName} played the higher card with 1 card left and is picking 1 of your cards`;
+    }
+    return `${room.blindPick.pickerName} must pick 1 hidden card from ${room.blindPick.targetName}`;
   }
 
   if (room.phase === 'TRICK_RESOLVED' && room.lastResolution) {
@@ -172,17 +230,11 @@ function buildStatusMessage(room: ServerRoom, viewer: ServerPlayer): string {
   if (room.phase === 'GAME_OVER') {
     const rankings = computeRankings(room.players);
     if (rankings.length === 0) return 'Game finished';
-    const winners = rankings.filter((r) => r.cardsRemaining === 0);
-    if (winners.length > 1) {
-      return `Game Over — ${winners.map((w) => w.name).join(' & ')} emptied their hands!`;
-    }
-    if (winners.length === 1) {
-      return `Game Over — ${winners[0].name} wins with 0 cards left!`;
-    }
-    return `Game Over — ${rankings[0].name} wins!`;
+    const winner = rankings[0];
+    const last = rankings[rankings.length - 1];
+    return `Match Complete — ${winner.name} finished 1st · ${last.name} left holding ${last.cardsRemaining} ${last.cardsRemaining === 1 ? 'card' : 'cards'}`;
   }
 
-  // PLAYING
   const currentPlayer =
     room.currentTurnIndex !== null ? room.players[room.currentTurnIndex] : null;
   if (!currentPlayer) return 'Playing';
@@ -196,7 +248,14 @@ function buildStatusMessage(room: ServerRoom, viewer: ServerPlayer): string {
     if (hasLeadSuit) {
       return `Your turn — follow ${SUIT_SYMBOLS[leadSuit]} ${SUIT_LABELS[leadSuit]}`;
     }
-    return `Your turn — void in ${SUIT_SYMBOLS[leadSuit]} ${SUIT_LABELS[leadSuit]}, play any card to force a pickup`;
+    const hasVoidSet =
+      getVoidSets(viewer.hand, room.currentTrick, room.roundNumber).length > 0;
+    if (room.roundNumber === 1 && room.currentTrick[0]?.card.id === ACE_OF_SPADES_ID) {
+      return 'Your turn — void in ♠ Spades, play any card safely (no pickup in Round 1)';
+    }
+    return hasVoidSet
+      ? `Your turn — void in ${SUIT_SYMBOLS[leadSuit]} ${SUIT_LABELS[leadSuit]}, play any card or give a same-suit set`
+      : `Your turn — void in ${SUIT_SYMBOLS[leadSuit]} ${SUIT_LABELS[leadSuit]}, play any card to force a pickup`;
   }
 
   return `${currentPlayer.name}'s turn`;
@@ -228,6 +287,8 @@ function buildClientState(room: ServerRoom, viewer: ServerPlayer): ClientGameSta
     connected: p.isBot ? true : p.connected,
     cardCount: p.hand.length,
     pickupsCount: p.pickupsCount,
+    finished: p.finished,
+    finishPosition: p.finishPosition,
     hasAceOfSpadesHidden: aceAlreadyPlayed && p.id === room.startingPlayerId,
   }));
 
@@ -249,6 +310,7 @@ function buildClientState(room: ServerRoom, viewer: ServerPlayer): ClientGameSta
     leadSuit: room.currentTrick[0]?.card.suit ?? null,
     currentTrick: room.currentTrick,
     lastResolution: room.lastResolution,
+    blindPick: room.blindPick,
     roundNumber: room.roundNumber,
     asideCardCount: room.asideCards.length,
     discardedCardCount: room.discardedCards.length,
@@ -274,6 +336,20 @@ function scheduleBotTurnIfNeeded(room: ServerRoom): void {
     room.botTimer = null;
   }
 
+  if (room.phase === 'BLIND_PICK' && room.blindPick) {
+    const picker = room.players.find((p) => p.id === room.blindPick!.pickerId);
+    if (!picker || !picker.isBot) return;
+
+    const targetCount = room.blindPick.targetCardCount;
+    room.botTimer = setTimeout(() => {
+      room.botTimer = null;
+      if (room.phase !== 'BLIND_PICK' || !room.blindPick) return;
+      const randomIndex = Math.floor(Math.random() * targetCount);
+      executePickBlindCard(room, picker, randomIndex);
+    }, 900);
+    return;
+  }
+
   if (room.phase !== 'ACE_OF_SPADES_START' && room.phase !== 'PLAYING') {
     return;
   }
@@ -287,22 +363,28 @@ function scheduleBotTurnIfNeeded(room: ServerRoom): void {
     if (room.phase !== 'ACE_OF_SPADES_START' && room.phase !== 'PLAYING') return;
     if (room.currentTurnIndex !== activePlayer.seatIndex) return;
 
-    const nextSeatIndex = (activePlayer.seatIndex + 1) % room.players.length;
-    const nextPlayer = room.players[nextSeatIndex];
+    const nextSeatIndex = findNextActiveSeat(room, activePlayer.seatIndex);
+    const nextPlayer =
+      nextSeatIndex !== null ? room.players[nextSeatIndex] : undefined;
     const nextPlayerVoidSuits = nextPlayer
       ? room.voidSuitsByPlayer[nextPlayer.id] ?? []
       : [];
 
-    const chosen = chooseBotCard(
+    const chosenCards = chooseBotCards(
       activePlayer.hand,
       room.phase === 'ACE_OF_SPADES_START',
       room.currentTrick,
       {
         suitLeadCounts: room.suitLeadCounts,
         nextPlayerVoidSuits,
-      }
+      },
+      room.roundNumber
     );
-    executePlayCard(room, activePlayer, chosen.id);
+    executePlayCards(
+      room,
+      activePlayer,
+      chosenCards.map((c) => c.id)
+    );
   }, 850);
 }
 
@@ -322,68 +404,125 @@ function startNewDeal(room: ServerRoom): void {
     p.seatIndex = idx;
     p.hand = deal.hands[idx];
     p.pickupsCount = 0;
+    p.finished = false;
+    p.finishPosition = null;
   });
 
   room.asideCards = deal.asideCards;
   room.discardedCards = [];
   room.currentTrick = [];
   room.lastResolution = null;
+  room.blindPick = null;
   room.roundNumber = 1;
+  room.nextFinishOrder = 1;
   room.suitLeadCounts = { spades: 0, hearts: 0, diamonds: 0, clubs: 0 };
   room.voidSuitsByPlayer = {};
   room.phase = 'ACE_OF_SPADES_START';
   room.currentTurnIndex = deal.aceOfSpadesSeatIndex;
   room.trickLeaderSeatIndex = deal.aceOfSpadesSeatIndex;
+  room.trickParticipantIds = room.players.map((p) => p.id);
   room.startingPlayerId = room.players[deal.aceOfSpadesSeatIndex].id;
 
   broadcastRoomState(room);
   scheduleBotTurnIfNeeded(room);
 }
 
-function executePlayCard(
+function executePickBlindCard(
+  room: ServerRoom,
+  picker: ServerPlayer,
+  cardIndex: number
+): string | null {
+  if (room.phase !== 'BLIND_PICK' || !room.blindPick) {
+    return 'No blind card pick is currently active.';
+  }
+  if (room.blindPick.pickerId !== picker.id) {
+    return 'It is not your turn to pick a card.';
+  }
+
+  const target = room.players.find((p) => p.id === room.blindPick!.targetId);
+  if (!target || target.hand.length === 0) {
+    return 'Target player has no cards left to pick.';
+  }
+
+  if (!Number.isInteger(cardIndex) || cardIndex < 0 || cardIndex >= target.hand.length) {
+    return 'Invalid card selection.';
+  }
+
+  const [drawnCard] = target.hand.splice(cardIndex, 1);
+  picker.hand = sortHand([...picker.hand, drawnCard], 'suit');
+  picker.pickupsCount += 1;
+  room.blindPick = null;
+
+  // Check if taking this card emptied the target player's hand
+  if (target.hand.length === 0 && !target.finished) {
+    target.finished = true;
+    target.finishPosition = room.nextFinishOrder++;
+  }
+
+  const activePlayers = room.players.filter((p) => !p.finished && p.hand.length > 0);
+  if (activePlayers.length <= 1) {
+    room.phase = 'GAME_OVER';
+    room.currentTurnIndex = null;
+    broadcastRoomState(room);
+    return null;
+  }
+
+  room.roundNumber += 1;
+  room.phase = 'PLAYING';
+  room.trickLeaderSeatIndex = picker.seatIndex;
+  room.currentTurnIndex = picker.seatIndex;
+  room.trickParticipantIds = activePlayers.map((p) => p.id);
+  broadcastRoomState(room);
+  scheduleBotTurnIfNeeded(room);
+  return null;
+}
+
+function executePlayCards(
   room: ServerRoom,
   player: ServerPlayer,
-  cardId: string
+  cardIds: string[]
 ): string | null {
   if (room.phase !== 'ACE_OF_SPADES_START' && room.phase !== 'PLAYING') {
     return 'No card can be played right now.';
   }
 
-  if (room.currentTurnIndex !== player.seatIndex) {
+  if (room.currentTurnIndex !== player.seatIndex || !room.trickParticipantIds.includes(player.id)) {
     return 'It is not your turn.';
   }
 
   const isOpeningAce = room.phase === 'ACE_OF_SPADES_START';
-  const legalIds = getLegalCardIds(player.hand, true, isOpeningAce, room.currentTrick);
+  const validation = validatePlayCards(
+    player.hand,
+    cardIds,
+    true,
+    isOpeningAce,
+    room.currentTrick,
+    room.roundNumber
+  );
+  if (!validation.valid) {
+    return validation.error ?? 'Invalid card play.';
+  }
 
-  if (!legalIds.includes(cardId)) {
-    if (isOpeningAce) {
-      return 'You must play the Ace of Spades (♠A) to start the game.';
+  const playedCards: Card[] = [];
+  for (const id of cardIds) {
+    const idx = player.hand.findIndex((c) => c.id === id);
+    if (idx === -1) {
+      player.hand = sortHand([...player.hand, ...playedCards], 'suit');
+      return 'Card not found in hand.';
     }
-    return 'You must follow the lead suit if you hold one.';
-  }
-
-  const cardIndex = player.hand.findIndex((c) => c.id === cardId);
-  if (cardIndex === -1) {
-    return 'Card not found in hand.';
-  }
-
-  const [playedCard] = player.hand.splice(cardIndex, 1);
-
-  if (isOpeningAce && playedCard.id !== ACE_OF_SPADES_ID) {
-    player.hand.push(playedCard);
-    return 'Ace of Spades must be played first.';
+    const [card] = player.hand.splice(idx, 1);
+    playedCards.push(card);
   }
 
   const wasTrickEmpty = room.currentTrick.length === 0;
   let isVoidPlay = false;
 
   if (wasTrickEmpty) {
-    room.suitLeadCounts[playedCard.suit] =
-      (room.suitLeadCounts[playedCard.suit] ?? 0) + 1;
+    room.suitLeadCounts[playedCards[0].suit] =
+      (room.suitLeadCounts[playedCards[0].suit] ?? 0) + 1;
   } else {
     const leadSuit = room.currentTrick[0].card.suit;
-    if (playedCard.suit !== leadSuit) {
+    if (playedCards.some((c) => c.suit !== leadSuit)) {
       isVoidPlay = true;
       const existingVoids = room.voidSuitsByPlayer[player.id] ?? [];
       if (!existingVoids.includes(leadSuit)) {
@@ -392,11 +531,13 @@ function executePlayCard(
     }
   }
 
-  room.currentTrick.push({
-    playerId: player.id,
-    seatIndex: player.seatIndex,
-    card: playedCard,
-  });
+  for (const card of playedCards) {
+    room.currentTrick.push({
+      playerId: player.id,
+      seatIndex: player.seatIndex,
+      card,
+    });
+  }
 
   if (isOpeningAce) {
     room.phase = 'PLAYING';
@@ -404,9 +545,14 @@ function executePlayCard(
     room.trickLeaderSeatIndex = player.seatIndex;
   }
 
-  // Trick ends immediately on a void off-suit play OR when every player has played 1 card
+  // On Round 1 (opened with Ace of Spades), void players may play any card or set without ending
+  // the trick early or forcing a pickup; otherwise a void play ends the trick immediately.
+  const isFirstRoundAceTrick =
+    room.roundNumber === 1 && room.currentTrick[0]?.card.id === ACE_OF_SPADES_ID;
+  const playedPlayerCount = new Set(room.currentTrick.map((p) => p.playerId)).size;
   const trickComplete =
-    isVoidPlay || room.currentTrick.length === room.players.length;
+    (!isFirstRoundAceTrick && isVoidPlay) ||
+    playedPlayerCount === room.trickParticipantIds.length;
 
   if (trickComplete) {
     const namesById: Record<string, string> = {};
@@ -426,30 +572,76 @@ function executePlayCard(
       const taker = room.players.find((p) => p.id === resolution.takerId);
 
       if (resolution.outcome === 'PICKUP' && taker) {
-        // Highest lead-suit card player picks up ALL played cards into their hand and leads again
         taker.hand = sortHand([...taker.hand, ...trickCards], 'suit');
         taker.pickupsCount += trickCards.length;
       } else {
-        // Clean round: all played cards leave play (discarded)
         room.discardedCards.push(...trickCards);
+      }
+
+      // Special 2-player endgame rule:
+      // When 2 players remain, if the player who had 1 card played the higher card in a cleared trick,
+      // they cannot finish yet — they must blindly pick 1 hidden card from the other player.
+      if (
+        room.trickParticipantIds.length === 2 &&
+        resolution.outcome === 'CLEARED' &&
+        taker &&
+        taker.hand.length === 0
+      ) {
+        const otherId = room.trickParticipantIds.find((id) => id !== taker.id);
+        const otherPlayer = room.players.find((p) => p.id === otherId);
+
+        if (otherPlayer && otherPlayer.hand.length > 0) {
+          room.currentTrick = [];
+          room.phase = 'BLIND_PICK';
+          room.currentTurnIndex = taker.seatIndex;
+          room.blindPick = {
+            pickerId: taker.id,
+            pickerName: taker.name,
+            targetId: otherPlayer.id,
+            targetName: otherPlayer.name,
+            targetCardCount: otherPlayer.hand.length,
+          };
+          broadcastRoomState(room);
+          scheduleBotTurnIfNeeded(room);
+          return;
+        }
+      }
+
+      // Mark any players who now have 0 cards as finished in order played
+      for (const play of room.currentTrick) {
+        const p = room.players.find((pl) => pl.id === play.playerId);
+        if (p && !p.finished && p.hand.length === 0) {
+          p.finished = true;
+          p.finishPosition = room.nextFinishOrder++;
+        }
       }
 
       room.currentTrick = [];
 
-      // Check if any player has emptied their hand (0 cards left -> Winner!)
-      const hasWinner = room.players.some((p) => p.hand.length === 0);
-      if (hasWinner) {
+      // Continue until all players except the last 1 player have finished their cards
+      const activePlayers = room.players.filter((p) => !p.finished && p.hand.length > 0);
+      if (activePlayers.length <= 1) {
         room.phase = 'GAME_OVER';
         room.currentTurnIndex = null;
         broadcastRoomState(room);
         return;
       }
 
-      const nextLeaderSeat = taker ? taker.seatIndex : resolution.takerSeatIndex;
+      let nextLeaderSeat: number | null = null;
+      if (taker && !taker.finished && taker.hand.length > 0) {
+        nextLeaderSeat = taker.seatIndex;
+      } else {
+        nextLeaderSeat = findNextActiveSeat(
+          room,
+          taker ? taker.seatIndex : resolution.takerSeatIndex
+        );
+      }
+
       room.roundNumber += 1;
       room.phase = 'PLAYING';
       room.trickLeaderSeatIndex = nextLeaderSeat;
       room.currentTurnIndex = nextLeaderSeat;
+      room.trickParticipantIds = activePlayers.map((p) => p.id);
       broadcastRoomState(room);
       scheduleBotTurnIfNeeded(room);
     }, 2000);
@@ -457,8 +649,8 @@ function executePlayCard(
     return null;
   }
 
-  // Advance clockwise
-  room.currentTurnIndex = (player.seatIndex + 1) % room.players.length;
+  // Advance clockwise to the next active trick participant
+  room.currentTurnIndex = findNextParticipantSeat(room, player.seatIndex);
   broadcastRoomState(room);
   scheduleBotTurnIfNeeded(room);
   return null;
@@ -481,22 +673,59 @@ function handleSocketLeave(ws: WebSocket, intentionalLeave: boolean): void {
   const player = room.players[playerIdx];
 
   if (room.phase === 'LOBBY') {
-    const wasHost = player.isHost;
-    room.players.splice(playerIdx, 1);
-    room.players.forEach((p, idx) => {
-      p.seatIndex = idx;
-    });
-    if (wasHost) {
-      const nextHuman = room.players.find((p) => !p.isBot);
-      if (nextHuman) {
-        nextHuman.isHost = true;
+    if (intentionalLeave) {
+      clearLobbyDisconnectTimer(room, player.id);
+      const wasHost = player.isHost;
+      room.players.splice(playerIdx, 1);
+      room.players.forEach((p, idx) => {
+        p.seatIndex = idx;
+      });
+      if (wasHost) {
+        const nextHuman = room.players.find((p) => !p.isBot);
+        if (nextHuman) {
+          nextHuman.isHost = true;
+        }
       }
-    }
-    if (!room.players.some((p) => !p.isBot)) {
-      clearRoomTimers(room);
-      rooms.delete(room.code);
+      if (!room.players.some((p) => !p.isBot)) {
+        clearRoomTimers(room);
+        rooms.delete(room.code);
+      } else {
+        broadcastRoomState(room);
+      }
     } else {
+      // Keep the room and player alive on temporary disconnects (e.g. switching apps to share invite code)
+      player.connected = false;
+      player.ws = null;
       broadcastRoomState(room);
+      scheduleCleanupIfEmpty(room);
+
+      clearLobbyDisconnectTimer(room, player.id);
+      const timer = setTimeout(() => {
+        room.lobbyDisconnectTimers.delete(player.id);
+        if (room.phase !== 'LOBBY' || player.connected) return;
+
+        // Only expire a disconnected player if another human is connected and waiting
+        const otherConnectedHuman = room.players.some(
+          (p) => !p.isBot && p.connected && p.id !== player.id
+        );
+        if (!otherConnectedHuman) return;
+
+        const idx = room.players.findIndex((p) => p.id === player.id);
+        if (idx === -1) return;
+        const wasHost = player.isHost;
+        room.players.splice(idx, 1);
+        room.players.forEach((p, i) => {
+          p.seatIndex = i;
+        });
+        if (wasHost) {
+          const nextHuman = room.players.find((p) => !p.isBot);
+          if (nextHuman) {
+            nextHuman.isHost = true;
+          }
+        }
+        broadcastRoomState(room);
+      }, 3 * 60 * 1000);
+      room.lobbyDisconnectTimers.set(player.id, timer);
     }
   } else {
     player.connected = false;
@@ -570,6 +799,8 @@ async function startServer(): Promise<void> {
             ws,
             hand: [],
             pickupsCount: 0,
+            finished: false,
+            finishPosition: null,
           };
 
           const room: ServerRoom = {
@@ -582,14 +813,18 @@ async function startServer(): Promise<void> {
             currentTurnIndex: null,
             startingPlayerId: null,
             trickLeaderSeatIndex: null,
+            trickParticipantIds: [],
             currentTrick: [],
             lastResolution: null,
+            blindPick: null,
             roundNumber: 0,
+            nextFinishOrder: 1,
             suitLeadCounts: { spades: 0, hearts: 0, diamonds: 0, clubs: 0 },
             voidSuitsByPlayer: {},
             resolutionTimer: null,
             botTimer: null,
             cleanupTimer: null,
+            lobbyDisconnectTimers: new Map(),
           };
 
           rooms.set(code, room);
@@ -623,6 +858,8 @@ async function startServer(): Promise<void> {
             ws,
             hand: [],
             pickupsCount: 0,
+            finished: false,
+            finishPosition: null,
           };
 
           const players: ServerPlayer[] = [host];
@@ -655,6 +892,8 @@ async function startServer(): Promise<void> {
               ws: null,
               hand: [],
               pickupsCount: 0,
+              finished: false,
+              finishPosition: null,
             });
           }
 
@@ -668,14 +907,18 @@ async function startServer(): Promise<void> {
             currentTurnIndex: null,
             startingPlayerId: null,
             trickLeaderSeatIndex: null,
+            trickParticipantIds: [],
             currentTrick: [],
             lastResolution: null,
+            blindPick: null,
             roundNumber: 0,
+            nextFinishOrder: 1,
             suitLeadCounts: { spades: 0, hearts: 0, diamonds: 0, clubs: 0 },
             voidSuitsByPlayer: {},
             resolutionTimer: null,
             botTimer: null,
             cleanupTimer: null,
+            lobbyDisconnectTimers: new Map(),
           };
 
           rooms.set(code, room);
@@ -693,16 +936,22 @@ async function startServer(): Promise<void> {
         }
 
         case 'room:join': {
-          const code = (msg.roomCode || '').trim().toUpperCase();
-          const room = rooms.get(code);
+          const code = extractRoomCode(msg.roomCode || '');
+          const room = code ? rooms.get(code) : undefined;
           if (!room) {
-            sendToSocket(ws, { type: 'error', message: `Room "${code}" was not found.` });
+            sendToSocket(ws, {
+              type: 'error',
+              message: code
+                ? `Room "${code}" was not found. Check the invite code or make sure the host table is still open.`
+                : 'Please enter a valid invite code.',
+            });
             return;
           }
 
           if (msg.playerToken) {
             const existing = room.players.find((p) => p.token === msg.playerToken);
             if (existing) {
+              clearLobbyDisconnectTimer(room, existing.id);
               existing.ws = ws;
               existing.connected = true;
               existing.isBot = false;
@@ -750,6 +999,8 @@ async function startServer(): Promise<void> {
             ws,
             hand: [],
             pickupsCount: 0,
+            finished: false,
+            finishPosition: null,
           };
 
           room.players.push(newPlayer);
@@ -768,8 +1019,8 @@ async function startServer(): Promise<void> {
         }
 
         case 'room:reconnect': {
-          const code = (msg.roomCode || '').trim().toUpperCase();
-          const room = rooms.get(code);
+          const code = extractRoomCode(msg.roomCode || '');
+          const room = code ? rooms.get(code) : undefined;
           if (!room) {
             sendToSocket(ws, { type: 'room:left' });
             return;
@@ -780,6 +1031,7 @@ async function startServer(): Promise<void> {
             return;
           }
 
+          clearLobbyDisconnectTimer(room, existing.id);
           existing.ws = ws;
           existing.connected = true;
           meta.roomCode = code;
@@ -868,6 +1120,8 @@ async function startServer(): Promise<void> {
             ws: null,
             hand: [],
             pickupsCount: 0,
+            finished: false,
+            finishPosition: null,
           };
 
           room.players.push(botPlayer);
@@ -942,7 +1196,36 @@ async function startServer(): Promise<void> {
           const player = room.players.find((p) => p.id === meta.playerId);
           if (!player) return;
 
-          const errorMsg = executePlayCard(room, player, msg.cardId);
+          const errorMsg = executePlayCards(room, player, [msg.cardId]);
+          if (errorMsg) {
+            sendToSocket(ws, { type: 'error', message: errorMsg });
+          }
+          break;
+        }
+
+        case 'game:play_set': {
+          if (!meta.roomCode || !meta.playerId) return;
+          const room = rooms.get(meta.roomCode);
+          if (!room) return;
+          const player = room.players.find((p) => p.id === meta.playerId);
+          if (!player) return;
+
+          const cardIds = Array.isArray(msg.cardIds) ? msg.cardIds : [];
+          const errorMsg = executePlayCards(room, player, cardIds);
+          if (errorMsg) {
+            sendToSocket(ws, { type: 'error', message: errorMsg });
+          }
+          break;
+        }
+
+        case 'game:pick_blind_card': {
+          if (!meta.roomCode || !meta.playerId) return;
+          const room = rooms.get(meta.roomCode);
+          if (!room) return;
+          const player = room.players.find((p) => p.id === meta.playerId);
+          if (!player) return;
+
+          const errorMsg = executePickBlindCard(room, player, msg.cardIndex);
           if (errorMsg) {
             sendToSocket(ws, { type: 'error', message: errorMsg });
           }
@@ -1005,7 +1288,7 @@ async function startServer(): Promise<void> {
 
   const port = Number(process.env.PORT) || 3000;
   server.listen(port, '0.0.0.0', () => {
-    console.log(`Royal Spades server listening on http://0.0.0.0:${port}`);
+    console.log(`Inbawk server listening on http://0.0.0.0:${port}`);
   });
 }
 

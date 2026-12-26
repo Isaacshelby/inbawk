@@ -1,0 +1,585 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Primitives
+    // ---------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomCode(code) {
+      return code is string && code.size() == 6 && code.matches('^[0-9]{6}$');
+    }
+
+    function isBotId(id) {
+      return id is string && id.size() >= 5 && id.size() <= 64 && id.matches('^bot_[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isNonEmptyOptionalString(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalIntInRange(data, field, minVal, maxVal) {
+      return !(field in data) || data[field] == null || (data[field] is int && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function isValidSuitLeadCounts(counts) {
+      return counts is map
+        && counts.keys().hasAll(['spades', 'hearts', 'diamonds', 'clubs'])
+        && counts.keys().hasOnly(['spades', 'hearts', 'diamonds', 'clubs'])
+        && counts.spades is int && counts.spades >= 0 && counts.spades <= 52
+        && counts.hearts is int && counts.hearts >= 0 && counts.hearts <= 52
+        && counts.diamonds is int && counts.diamonds >= 0 && counts.diamonds <= 52
+        && counts.clubs is int && counts.clubs >= 0 && counts.clubs <= 52;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'avatarId', 'activeRoomCode', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'avatarId', 'activeRoomCode', 'updatedAt'])
+        && data.uid is string && data.uid == userId && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 18
+        && (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 128))
+        && data.avatarId is int && data.avatarId >= 0 && data.avatarId <= 7
+        && data.activeRoomCode is string && data.activeRoomCode.size() <= 6
+        && data.activeRoomCode.matches('^(|[0-9]{6})$')
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoom(data, roomCode) {
+      return data.keys().hasAll([
+          'roomCode',
+          'hostId',
+          'maxPlayers',
+          'phase',
+          'playerIds',
+          'players',
+          'asideCardCount',
+          'discardedCardCount',
+          'trickParticipantIds',
+          'currentTrick',
+          'pendingPickups',
+          'roundNumber',
+          'nextFinishOrder',
+          'suitLeadCounts',
+          'voidSuitsByPlayer',
+          'stateVersion',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomCode',
+          'hostId',
+          'maxPlayers',
+          'phase',
+          'playerIds',
+          'players',
+          'asideCardCount',
+          'discardedCardCount',
+          'currentTurnPlayerId',
+          'currentTurnSeatIndex',
+          'startingPlayerId',
+          'trickLeaderSeatIndex',
+          'trickParticipantIds',
+          'currentTrick',
+          'lastResolution',
+          'blindPick',
+          'pendingPickups',
+          'roundNumber',
+          'nextFinishOrder',
+          'suitLeadCounts',
+          'voidSuitsByPlayer',
+          'stateVersion',
+          'resolutionDueAt',
+          'replacedHandFromId',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.roomCode is string && data.roomCode == roomCode && isValidRoomCode(data.roomCode)
+        && data.hostId is string && isValidId(data.hostId)
+        && data.maxPlayers is int && data.maxPlayers >= 3 && data.maxPlayers <= 8
+        && data.phase in [
+          'LOBBY',
+          'ACE_OF_SPADES_START',
+          'PLAYING',
+          'TRICK_RESOLVED',
+          'BLIND_PICK',
+          'GAME_OVER'
+        ]
+        && data.playerIds is list && data.playerIds.size() >= 1 && data.playerIds.size() <= 8
+        && data.playerIds[0] is string
+        && data.players is list && data.players.size() == data.playerIds.size() && data.players.size() <= 8
+        && data.players[0] is map
+        && data.asideCardCount is int && data.asideCardCount >= 0 && data.asideCardCount <= 10
+        && data.discardedCardCount is int && data.discardedCardCount >= 0 && data.discardedCardCount <= 52
+        && isNonEmptyOptionalString(data, 'currentTurnPlayerId', 128)
+        && isOptionalIntInRange(data, 'currentTurnSeatIndex', 0, 7)
+        && isNonEmptyOptionalString(data, 'startingPlayerId', 128)
+        && isOptionalIntInRange(data, 'trickLeaderSeatIndex', 0, 7)
+        && data.trickParticipantIds is list && data.trickParticipantIds.size() <= 8
+        && (data.trickParticipantIds.size() == 0 || data.trickParticipantIds[0] is string)
+        && data.currentTrick is list && data.currentTrick.size() <= 52
+        && (data.currentTrick.size() == 0 || data.currentTrick[0] is map)
+        && (!('lastResolution' in data) || data.lastResolution == null || data.lastResolution is map)
+        && (!('blindPick' in data) || data.blindPick == null || data.blindPick is map)
+        && data.pendingPickups is map && data.pendingPickups.size() <= 8
+        && data.roundNumber is int && data.roundNumber >= 0 && data.roundNumber <= 5000
+        && data.nextFinishOrder is int && data.nextFinishOrder >= 1 && data.nextFinishOrder <= 9
+        && isValidSuitLeadCounts(data.suitLeadCounts)
+        && data.voidSuitsByPlayer is map && data.voidSuitsByPlayer.size() <= 8
+        && data.stateVersion is int && data.stateVersion >= 1
+        && (!('resolutionDueAt' in data) || data.resolutionDueAt == null || data.resolutionDueAt is int)
+        && isNonEmptyOptionalString(data, 'replacedHandFromId', 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHand(data, playerId) {
+      return data.keys().hasAll(['playerId', 'cards', 'updatedAt'])
+        && data.keys().hasOnly(['playerId', 'cards', 'updatedAt'])
+        && data.playerId is string && data.playerId == playerId && isValidId(data.playerId)
+        && data.cards is list && data.cards.size() <= 52
+        && (data.cards.size() == 0 || data.cards[0] is map)
+        && data.updatedAt is timestamp;
+    }
+
+    function getRoomData(roomCode) {
+      return get(/databases/$(database)/documents/rooms/$(roomCode)).data;
+    }
+
+    function isRoomMember(roomData) {
+      return isSignedIn() && request.auth.uid in roomData.playerIds;
+    }
+
+    function isRoomHost(roomData) {
+      return isSignedIn() && roomData.hostId == request.auth.uid;
+    }
+
+    // ---------------------------------------------------------
+    // /users/{userId} — Strict PII Isolation (Owner Only)
+    // ---------------------------------------------------------
+    match /users/{userId} {
+      allow list: if false;
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'email',
+          'avatarId',
+          'activeRoomCode',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // /rooms/{roomCode} — Real-Time Multiplayer Match State
+    // ---------------------------------------------------------
+    match /rooms/{roomCode} {
+      // Never allow scraping/listing all rooms
+      allow list: if false;
+
+      // Any verified user who knows the 6-digit room code can read the public room state to join
+      allow get: if isVerifiedUser() && isValidRoomCode(roomCode);
+
+      allow create: if isVerifiedUser()
+        && isValidRoomCode(roomCode)
+        && isValidRoom(incoming(), roomCode)
+        && incoming().hostId == request.auth.uid
+        && incoming().playerIds.size() >= 1
+        && incoming().playerIds[0] == request.auth.uid
+        && incoming().phase in ['LOBBY', 'ACE_OF_SPADES_START']
+        && incoming().stateVersion == 1
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidRoomCode(roomCode)
+        && isValidRoom(incoming(), roomCode)
+        && incoming().roomCode == existing().roomCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: New player joins an open LOBBY
+          (
+            existing().phase == 'LOBBY'
+            && !isRoomMember(existing())
+            && existing().playerIds.size() < existing().maxPlayers
+            && incoming().hostId == existing().hostId
+            && incoming().phase == 'LOBBY'
+            && request.auth.uid in incoming().playerIds
+            && incoming().playerIds.size() == existing().playerIds.size() + 1
+            && incoming().stateVersion == existing().stateVersion + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'players',
+              'playerIds',
+              'stateVersion',
+              'updatedAt'
+            ])
+          )
+          // Action 2: Host manages lobby settings, bots, or starts a new deal
+          || (
+            isRoomHost(existing())
+            && existing().phase == 'LOBBY'
+            && incoming().stateVersion == existing().stateVersion + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'maxPlayers',
+              'phase',
+              'players',
+              'playerIds',
+              'asideCardCount',
+              'discardedCardCount',
+              'currentTurnPlayerId',
+              'currentTurnSeatIndex',
+              'startingPlayerId',
+              'trickLeaderSeatIndex',
+              'trickParticipantIds',
+              'currentTrick',
+              'lastResolution',
+              'blindPick',
+              'pendingPickups',
+              'roundNumber',
+              'nextFinishOrder',
+              'suitLeadCounts',
+              'voidSuitsByPlayer',
+              'resolutionDueAt',
+              'stateVersion',
+              'updatedAt'
+            ])
+          )
+          // Action 3: Active human player plays their turn (strictly enforces turn ownership)
+          || (
+            isRoomMember(existing())
+            && existing().phase in ['ACE_OF_SPADES_START', 'PLAYING']
+            && existing().currentTurnPlayerId == request.auth.uid
+            && incoming().stateVersion == existing().stateVersion + 1
+            && incoming().hostId == existing().hostId
+            && incoming().playerIds == existing().playerIds
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'phase',
+              'players',
+              'discardedCardCount',
+              'currentTurnPlayerId',
+              'currentTurnSeatIndex',
+              'startingPlayerId',
+              'trickLeaderSeatIndex',
+              'trickParticipantIds',
+              'currentTrick',
+              'lastResolution',
+              'blindPick',
+              'pendingPickups',
+              'nextFinishOrder',
+              'suitLeadCounts',
+              'voidSuitsByPlayer',
+              'resolutionDueAt',
+              'stateVersion',
+              'updatedAt'
+            ])
+          )
+          // Action 4: Host plays a bot's turn
+          || (
+            isRoomHost(existing())
+            && existing().phase in ['ACE_OF_SPADES_START', 'PLAYING']
+            && existing().currentTurnPlayerId != null
+            && isBotId(existing().currentTurnPlayerId)
+            && incoming().stateVersion == existing().stateVersion + 1
+            && incoming().hostId == existing().hostId
+            && incoming().playerIds == existing().playerIds
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'phase',
+              'players',
+              'discardedCardCount',
+              'currentTurnPlayerId',
+              'currentTurnSeatIndex',
+              'startingPlayerId',
+              'trickLeaderSeatIndex',
+              'trickParticipantIds',
+              'currentTrick',
+              'lastResolution',
+              'blindPick',
+              'pendingPickups',
+              'nextFinishOrder',
+              'suitLeadCounts',
+              'voidSuitsByPlayer',
+              'resolutionDueAt',
+              'stateVersion',
+              'updatedAt'
+            ])
+          )
+          // Action 5: Seated player finalizes TRICK_RESOLVED into next round / BLIND_PICK / GAME_OVER
+          || (
+            isRoomMember(existing())
+            && existing().phase == 'TRICK_RESOLVED'
+            && incoming().phase in ['PLAYING', 'BLIND_PICK', 'GAME_OVER']
+            && incoming().stateVersion == existing().stateVersion + 1
+            && incoming().hostId == existing().hostId
+            && incoming().playerIds == existing().playerIds
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'phase',
+              'players',
+              'discardedCardCount',
+              'currentTurnPlayerId',
+              'currentTurnSeatIndex',
+              'trickLeaderSeatIndex',
+              'trickParticipantIds',
+              'currentTrick',
+              'blindPick',
+              'pendingPickups',
+              'roundNumber',
+              'nextFinishOrder',
+              'resolutionDueAt',
+              'stateVersion',
+              'updatedAt'
+            ])
+          )
+          // Action 6: Blind pick selection by picker
+          || (
+            isRoomMember(existing())
+            && existing().phase == 'BLIND_PICK'
+            && existing().blindPick != null
+            && existing().blindPick.pickerId == request.auth.uid
+            && incoming().stateVersion == existing().stateVersion + 1
+            && incoming().hostId == existing().hostId
+            && incoming().playerIds == existing().playerIds
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'blindPick',
+              'stateVersion',
+              'updatedAt'
+            ])
+          )
+          // Action 7: Blind pick completion by target player (or host for bot target / bot picker)
+          || (
+            existing().phase == 'BLIND_PICK'
+            && existing().blindPick != null
+            && (
+              existing().blindPick.targetId == request.auth.uid
+              || (isRoomHost(existing()) && (isBotId(existing().blindPick.targetId) || isBotId(existing().blindPick.pickerId)))
+            )
+            && incoming().stateVersion == existing().stateVersion + 1
+            && incoming().hostId == existing().hostId
+            && incoming().playerIds == existing().playerIds
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'phase',
+              'players',
+              'currentTurnPlayerId',
+              'currentTurnSeatIndex',
+              'trickLeaderSeatIndex',
+              'trickParticipantIds',
+              'currentTrick',
+              'blindPick',
+              'pendingPickups',
+              'roundNumber',
+              'stateVersion',
+              'updatedAt'
+            ])
+          )
+          // Action 8: Player absorbs pending pickup / blind-picked card into their own hand
+          || (
+            isRoomMember(existing())
+            && incoming().stateVersion == existing().stateVersion + 1
+            && incoming().hostId == existing().hostId
+            && incoming().playerIds == existing().playerIds
+            && incoming().phase == existing().phase
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'pendingPickups',
+              'players',
+              'stateVersion',
+              'updatedAt'
+            ])
+          )
+          // Action 9: Presence update (connected / lastSeenAt) without bumping turn version
+          || (
+            isRoomMember(existing())
+            && incoming().hostId == existing().hostId
+            && incoming().playerIds == existing().playerIds
+            && incoming().phase == existing().phase
+            && incoming().stateVersion == existing().stateVersion
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'players',
+              'updatedAt'
+            ])
+          )
+          // Action 10: Host replaces a disconnected human player with a bot
+          || (
+            isRoomHost(existing())
+            && incoming().stateVersion == existing().stateVersion + 1
+            && incoming().hostId == existing().hostId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'players',
+              'playerIds',
+              'currentTurnPlayerId',
+              'trickParticipantIds',
+              'startingPlayerId',
+              'blindPick',
+              'pendingPickups',
+              'replacedHandFromId',
+              'stateVersion',
+              'updatedAt'
+            ])
+          )
+          // Action 11: Member leaves a LOBBY (with optional host transfer)
+          || (
+            isRoomMember(existing())
+            && existing().phase == 'LOBBY'
+            && !(request.auth.uid in incoming().playerIds)
+            && incoming().playerIds.size() == existing().playerIds.size() - 1
+            && incoming().stateVersion == existing().stateVersion + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'players',
+              'playerIds',
+              'hostId',
+              'stateVersion',
+              'updatedAt'
+            ])
+          )
+          // Action 12: Play Again from GAME_OVER
+          || (
+            isRoomMember(existing())
+            && existing().phase == 'GAME_OVER'
+            && incoming().phase == 'ACE_OF_SPADES_START'
+            && incoming().stateVersion == existing().stateVersion + 1
+            && incoming().hostId == existing().hostId
+            && incoming().playerIds == existing().playerIds
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'phase',
+              'players',
+              'asideCardCount',
+              'discardedCardCount',
+              'currentTurnPlayerId',
+              'currentTurnSeatIndex',
+              'startingPlayerId',
+              'trickLeaderSeatIndex',
+              'trickParticipantIds',
+              'currentTrick',
+              'lastResolution',
+              'blindPick',
+              'pendingPickups',
+              'roundNumber',
+              'nextFinishOrder',
+              'suitLeadCounts',
+              'voidSuitsByPlayer',
+              'resolutionDueAt',
+              'stateVersion',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidRoomCode(roomCode)
+        && isRoomHost(existing())
+        && existing().phase == 'LOBBY'
+        && existing().playerIds.size() == 1;
+
+      // ---------------------------------------------------------
+      // /rooms/{roomCode}/hands/{playerId} — Private Card Hands
+      // ---------------------------------------------------------
+      match /hands/{playerId} {
+        allow list: if false;
+
+        allow get: if isVerifiedUser()
+          && isValidRoomCode(roomCode)
+          && isValidId(playerId)
+          && exists(/databases/$(database)/documents/rooms/$(roomCode))
+          && isRoomMember(getRoomData(roomCode))
+          && (
+            request.auth.uid == playerId
+            || (isRoomHost(getRoomData(roomCode)) && isBotId(playerId))
+            || (
+              isRoomHost(getRoomData(roomCode))
+              && 'replacedHandFromId' in getRoomData(roomCode)
+              && getRoomData(roomCode).replacedHandFromId == playerId
+            )
+          );
+
+        allow create: if isVerifiedUser()
+          && isValidRoomCode(roomCode)
+          && isValidId(playerId)
+          && isValidHand(incoming(), playerId)
+          && incoming().updatedAt == request.time
+          && (
+            (
+              existsAfter(/databases/$(database)/documents/rooms/$(roomCode))
+              && getAfter(/databases/$(database)/documents/rooms/$(roomCode)).data.hostId == request.auth.uid
+              && getAfter(/databases/$(database)/documents/rooms/$(roomCode)).data.phase in ['LOBBY', 'ACE_OF_SPADES_START']
+            )
+            || (
+              exists(/databases/$(database)/documents/rooms/$(roomCode))
+              && isRoomMember(getRoomData(roomCode))
+              && (
+                request.auth.uid == playerId
+                || (isRoomHost(getRoomData(roomCode)) && isBotId(playerId))
+              )
+            )
+          );
+
+        allow update: if isVerifiedUser()
+          && isValidRoomCode(roomCode)
+          && isValidId(playerId)
+          && isValidHand(incoming(), playerId)
+          && incoming().playerId == existing().playerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['cards', 'updatedAt'])
+          && exists(/databases/$(database)/documents/rooms/$(roomCode))
+          && (
+            request.auth.uid == playerId
+            || (isRoomHost(getRoomData(roomCode)) && isBotId(playerId))
+            || (
+              isRoomHost(getRoomData(roomCode))
+              && getRoomData(roomCode).phase in ['LOBBY', 'GAME_OVER', 'ACE_OF_SPADES_START']
+              && existsAfter(/databases/$(database)/documents/rooms/$(roomCode))
+              && getAfter(/databases/$(database)/documents/rooms/$(roomCode)).data.phase == 'ACE_OF_SPADES_START'
+            )
+            || (
+              isRoomMember(getRoomData(roomCode))
+              && getRoomData(roomCode).phase == 'GAME_OVER'
+              && existsAfter(/databases/$(database)/documents/rooms/$(roomCode))
+              && getAfter(/databases/$(database)/documents/rooms/$(roomCode)).data.phase == 'ACE_OF_SPADES_START'
+            )
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidRoomCode(roomCode)
+          && isValidId(playerId)
+          && exists(/databases/$(database)/documents/rooms/$(roomCode))
+          && isRoomHost(getRoomData(roomCode))
+          && getRoomData(roomCode).phase == 'LOBBY';
+      }
+    }
+  }
+}

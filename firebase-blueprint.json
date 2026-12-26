@@ -1,0 +1,231 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated player profile and active room session pointer for instant browser-refresh and cross-device reconnection.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication UID matching the document ID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Player's chosen table display name.",
+          "minLength": 1,
+          "maxLength": 18
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified account email stored strictly in the owner-only document.",
+          "maxLength": 128
+        },
+        "avatarId": {
+          "type": "integer",
+          "description": "Selected avatar crest index (0 to 7)."
+        },
+        "activeRoomCode": {
+          "type": "string",
+          "description": "Current 6-digit multiplayer room code or empty string when not seated.",
+          "maxLength": 6,
+          "pattern": "^(|[0-9]{6})$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest profile/session update."
+        }
+      },
+      "required": ["uid", "displayName", "avatarId", "activeRoomCode", "updatedAt"]
+    },
+    "GameRoom": {
+      "title": "GameRoom",
+      "description": "Shared real-time state for an Inbawk multiplayer match (3 to 8 players) keyed by a unique 6-digit room code. Contains no PII and no private player hands.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "description": "Unique 6-digit numeric room code.",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[0-9]{6}$"
+        },
+        "hostId": {
+          "type": "string",
+          "description": "UID of the current room host.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "maxPlayers": {
+          "type": "integer",
+          "description": "Configured table size from 3 to 8 players."
+        },
+        "phase": {
+          "type": "string",
+          "description": "Current match lifecycle phase.",
+          "enum": [
+            "LOBBY",
+            "ACE_OF_SPADES_START",
+            "PLAYING",
+            "TRICK_RESOLVED",
+            "BLIND_PICK",
+            "GAME_OVER"
+          ]
+        },
+        "playerIds": {
+          "type": "array",
+          "description": "Bounded list (max 8) of seated player IDs (Firebase UIDs and bot_* IDs)."
+        },
+        "players": {
+          "type": "array",
+          "description": "Bounded list (max 8) of public player metadata objects (name, avatar, seat, counts, status)."
+        },
+        "asideCardCount": {
+          "type": "integer",
+          "description": "Number of leftover cards set aside from equal dealing."
+        },
+        "discardedCardCount": {
+          "type": "integer",
+          "description": "Count of cards cleared out of play."
+        },
+        "currentTurnPlayerId": {
+          "type": "string",
+          "description": "Player ID whose turn it currently is, or null when between turns.",
+          "maxLength": 128
+        },
+        "currentTurnSeatIndex": {
+          "type": "integer",
+          "description": "Seat index (0..7) whose turn it currently is, or null."
+        },
+        "startingPlayerId": {
+          "type": "string",
+          "description": "Player ID who opened Round 1 with the Ace of Spades, or null.",
+          "maxLength": 128
+        },
+        "trickLeaderSeatIndex": {
+          "type": "integer",
+          "description": "Seat index that led the current trick, or null."
+        },
+        "trickParticipantIds": {
+          "type": "array",
+          "description": "Bounded list (max 8) of player IDs participating in the current trick."
+        },
+        "currentTrick": {
+          "type": "array",
+          "description": "Bounded list (max 52) of public cards played in the current trick."
+        },
+        "lastResolution": {
+          "type": "object",
+          "description": "Most recent trick resolution summary (cleared or pickup), or null."
+        },
+        "blindPick": {
+          "type": "object",
+          "description": "Final 2-player blind pick state including optional selectedIndex, or null."
+        },
+        "pendingPickups": {
+          "type": "object",
+          "description": "Map of playerId to public trick cards awaiting absorption into that player's private hand."
+        },
+        "roundNumber": {
+          "type": "integer",
+          "description": "Current round number (0 in lobby, 1+ during play)."
+        },
+        "nextFinishOrder": {
+          "type": "integer",
+          "description": "Next finishing rank position to assign when a player empties their hand."
+        },
+        "suitLeadCounts": {
+          "type": "object",
+          "description": "Counts of how many times each suit has been led for bot strategy."
+        },
+        "voidSuitsByPlayer": {
+          "type": "object",
+          "description": "Map of playerId to suits known to be void for bot strategy."
+        },
+        "stateVersion": {
+          "type": "integer",
+          "description": "Strictly monotonically increasing version counter for atomic turn concurrency."
+        },
+        "resolutionDueAt": {
+          "type": "integer",
+          "description": "Epoch milliseconds when TRICK_RESOLVED should transition to the next round, or null."
+        },
+        "replacedHandFromId": {
+          "type": "string",
+          "description": "Optional disconnected player ID whose hand the host must transfer to a replacement bot.",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the room was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": [
+        "roomCode",
+        "hostId",
+        "maxPlayers",
+        "phase",
+        "playerIds",
+        "players",
+        "asideCardCount",
+        "discardedCardCount",
+        "trickParticipantIds",
+        "currentTrick",
+        "pendingPickups",
+        "roundNumber",
+        "nextFinishOrder",
+        "suitLeadCounts",
+        "voidSuitsByPlayer",
+        "stateVersion",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlayerHand": {
+      "title": "PlayerHand",
+      "description": "Private hand document holding only one player's cards inside a room. Accessible strictly to that player (or the room host for bot seats and initial dealing).",
+      "type": "object",
+      "properties": {
+        "playerId": {
+          "type": "string",
+          "description": "UID or bot_* ID matching the document ID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "cards": {
+          "type": "array",
+          "description": "Bounded list (max 52) of card objects currently held by this player."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last hand mutation."
+        }
+      },
+      "required": ["playerId", "cards", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile and active room session pointer (contains PII email)."
+    },
+    "/rooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/GameRoom" },
+      "description": "Shared real-time match state keyed by a unique 6-digit room code."
+    },
+    "/rooms/{roomCode}/hands/{playerId}": {
+      "schema": { "$ref": "#/entities/PlayerHand" },
+      "description": "Private per-player card hand isolated from opposing human players."
+    }
+  }
+}

@@ -17,50 +17,58 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   if (gameState.phase !== 'GAME_OVER') return null;
 
   const rankings = gameState.rankings;
-  const winners = rankings.filter((r) => r.cardsRemaining === 0);
+  const winner = rankings[0];
+  const lastPlayer = rankings[rankings.length - 1];
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4"
+      className="absolute inset-0 z-40 flex items-center justify-center bg-black/75 backdrop-blur-xs p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="gameover-title"
     >
-      <div className="w-full max-w-xl bg-[#0F2119] border border-amber-500/40 rounded-xl shadow-2xl overflow-hidden">
-        <div className="px-6 py-5 border-b border-stone-800 text-center space-y-2 bg-[#0B1812]">
+      <div className="w-full max-w-xl max-h-full flex flex-col bg-[#0F2119] border border-amber-500/40 rounded-xl shadow-2xl overflow-hidden">
+        <div className="px-5 py-3 sm:py-4 border-b border-stone-800 text-center space-y-1.5 bg-[#0B1812] shrink-0">
           <div className="inline-flex items-center justify-center w-11 h-11 rounded-full bg-amber-500/15 text-amber-300 border border-amber-400/30">
             <Trophy className="w-5 h-5" />
           </div>
           <h2
             id="gameover-title"
-            className="font-display text-2xl font-bold text-stone-100"
+            className="font-display text-xl sm:text-2xl font-bold text-stone-100"
           >
-            {winners.length > 1
-              ? `Match Tied — ${winners.map((w) => w.name).join(' & ')}`
-              : `${winners[0]?.name ?? rankings[0]?.name ?? 'Winner'} Wins with 0 Cards Left`}
+            {winner ? `${winner.name} Finished 1st!` : 'Match Complete'}
           </h2>
           <p className="text-xs text-stone-400 tabular-nums">
-            {gameState.roundNumber} Rounds Played · {gameState.discardedCardCount}{' '}
-            Cards Cleared · {gameState.asideCardCount} Unused Aside
+            {gameState.roundNumber} Rounds · {gameState.discardedCardCount} Cleared
+            {lastPlayer && lastPlayer.cardsRemaining > 0
+              ? ` · ${lastPlayer.name} left holding ${lastPlayer.cardsRemaining} ${
+                  lastPlayer.cardsRemaining === 1 ? 'card' : 'cards'
+                }`
+              : ''}
           </p>
         </div>
 
         {/* Final Ranking Table */}
-        <div className="px-6 py-4 max-h-[45vh] overflow-y-auto divide-y divide-stone-800/80">
+        <div className="flex-1 min-h-0 px-5 py-3 overflow-y-auto divide-y divide-stone-800/80">
           {rankings.map((entry) => {
             const isMe = entry.playerId === gameState.myPlayerId;
-            const isWinner = entry.cardsRemaining === 0;
+            const isFirst = entry.rank === 1;
+            const isLastRemaining = entry.finishPosition === null;
             return (
               <div
                 key={entry.playerId}
-                className={`py-3 flex items-center justify-between gap-4 ${
+                className={`py-2.5 flex items-center justify-between gap-4 ${
                   isMe ? 'text-amber-200' : 'text-stone-200'
                 }`}
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <span
                     className={`w-7 text-center font-mono text-sm font-bold tabular-nums ${
-                      isWinner ? 'text-amber-300' : 'text-stone-400'
+                      isFirst
+                        ? 'text-amber-300'
+                        : isLastRemaining
+                          ? 'text-rose-300'
+                          : 'text-stone-400'
                     }`}
                   >
                     #{entry.rank}
@@ -70,7 +78,7 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                     avatarId={entry.avatarId}
                     isBot={entry.isBot}
                     size="sm"
-                    isTurn={isWinner}
+                    isTurn={isFirst}
                   />
                   <div className="min-w-0">
                     <div className="text-sm font-semibold truncate">
@@ -78,30 +86,38 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
                       {isMe ? ' (You)' : ''}
                     </div>
                     <div className="text-[11px] text-stone-400">
-                      {isWinner ? 'Winner · Emptied Hand' : `${entry.pickupsCount} picked up`}
+                      {isFirst
+                        ? '1st Place · Emptied Hand'
+                        : !isLastRemaining
+                          ? `Finished #${entry.finishPosition}`
+                          : `Last Remaining · ${entry.pickupsCount} picked up`}
                       {entry.isBot ? ' · Computer' : ''}
                     </div>
                   </div>
                 </div>
 
                 <div className="text-right shrink-0">
-                  <span
-                    className={`font-mono text-base font-bold tabular-nums ${
-                      isWinner ? 'text-emerald-300' : 'text-stone-100'
-                    }`}
-                  >
-                    {entry.cardsRemaining}
-                  </span>
-                  <span className="text-xs text-stone-400 ml-1.5">
-                    {entry.cardsRemaining === 1 ? 'card left' : 'cards left'}
-                  </span>
+                  {isLastRemaining ? (
+                    <>
+                      <span className="font-mono text-base font-bold tabular-nums text-rose-300">
+                        {entry.cardsRemaining}
+                      </span>
+                      <span className="text-xs text-stone-400 ml-1.5">
+                        {entry.cardsRemaining === 1 ? 'card left' : 'cards left'}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-xs font-semibold text-emerald-300">
+                      0 cards
+                    </span>
+                  )}
                 </div>
               </div>
             );
           })}
         </div>
 
-        <div className="px-6 py-4 border-t border-stone-800 bg-[#0B1812] flex flex-wrap items-center justify-end gap-3">
+        <div className="shrink-0 px-5 py-3 border-t border-stone-800 bg-[#0B1812] flex flex-wrap items-center justify-end gap-3">
           <button
             type="button"
             onClick={onMainMenu}

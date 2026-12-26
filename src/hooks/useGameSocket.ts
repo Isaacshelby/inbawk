@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ClientGameState, ClientMessage, ServerMessage } from '../shared/types';
+import { extractRoomCode } from '../shared/gameEngine';
 
 const SESSION_ROOM_KEY = 'royal_spades_room';
 const SESSION_TOKEN_KEY = 'royal_spades_token';
@@ -13,11 +14,15 @@ export interface SocketConnectionState {
   sendMessage: (msg: ClientMessage) => void;
 }
 
-export function useGameSocket(): SocketConnectionState {
+export function useGameSocket(inviteRoomCode = ''): SocketConnectionState {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectAttemptRef = useRef(0);
   const reconnectTimerRef = useRef<number | null>(null);
+  const pendingQueueRef = useRef<ClientMessage[]>([]);
+  const inviteRoomRef = useRef<string>(extractRoomCode(inviteRoomCode));
   const unmountedRef = useRef(false);
+
+  inviteRoomRef.current = extractRoomCode(inviteRoomCode);
 
   const [connected, setConnected] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
@@ -26,6 +31,19 @@ export function useGameSocket(): SocketConnectionState {
 
   const clearError = useCallback(() => {
     setErrorMessage(null);
+  }, []);
+
+  const prepareOutgoingPayload = useCallback((msg: ClientMessage): ClientMessage => {
+    if (msg.type === 'room:join') {
+      const normalizedCode = extractRoomCode(msg.roomCode);
+      const savedToken = sessionStorage.getItem(SESSION_TOKEN_KEY) ?? undefined;
+      const savedRoom = sessionStorage.getItem(SESSION_ROOM_KEY);
+      if (savedRoom === normalizedCode && savedToken) {
+        return { ...msg, roomCode: normalizedCode, playerToken: savedToken };
+      }
+      return { ...msg, roomCode: normalizedCode };
+    }
+    return msg;
   }, []);
 
   const connect = useCallback(() => {
@@ -45,17 +63,32 @@ export function useGameSocket(): SocketConnectionState {
       setReconnecting(false);
       reconnectAttemptRef.current = 0;
 
-      // Attempt session restoration if this tab was in a room
+      // Attempt session restoration unless the user opened an invite link for a different room
       const savedRoom = sessionStorage.getItem(SESSION_ROOM_KEY);
       const savedToken = sessionStorage.getItem(SESSION_TOKEN_KEY);
+      const targetInvite = inviteRoomRef.current;
+
       if (savedRoom && savedToken) {
-        ws.send(
-          JSON.stringify({
-            type: 'room:reconnect',
-            roomCode: savedRoom,
-            playerToken: savedToken,
-          } satisfies ClientMessage)
-        );
+        if (targetInvite && savedRoom !== targetInvite) {
+          sessionStorage.removeItem(SESSION_ROOM_KEY);
+          sessionStorage.removeItem(SESSION_TOKEN_KEY);
+        } else {
+          ws.send(
+            JSON.stringify({
+              type: 'room:reconnect',
+              roomCode: savedRoom,
+              playerToken: savedToken,
+            } satisfies ClientMessage)
+          );
+        }
+      }
+
+      if (pendingQueueRef.current.length > 0) {
+        const queued = [...pendingQueueRef.current];
+        pendingQueueRef.current = [];
+        for (const msg of queued) {
+          ws.send(JSON.stringify(prepareOutgoingPayload(msg)));
+        }
       }
     };
 
@@ -104,7 +137,7 @@ export function useGameSocket(): SocketConnectionState {
     ws.onerror = () => {
       ws.close();
     };
-  }, []);
+  }, [prepareOutgoingPayload]);
 
   useEffect(() => {
     unmountedRef.current = false;
@@ -119,26 +152,28 @@ export function useGameSocket(): SocketConnectionState {
     };
   }, [connect]);
 
-  const sendMessage = useCallback((msg: ClientMessage) => {
-    const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
-      setErrorMessage('Connection lost — reconnecting to table...');
-      return;
-    }
+  const sendMessage = useCallback(
+    (msg: ClientMessage) => {
+      const ws = wsRef.current;
+      if (!ws) {
+        setErrorMessage('Connection lost — reconnecting to table...');
+        return;
+      }
 
-    if (msg.type === 'room:join') {
-      const savedToken = sessionStorage.getItem(SESSION_TOKEN_KEY) ?? undefined;
-      const savedRoom = sessionStorage.getItem(SESSION_ROOM_KEY);
-      const payload: ClientMessage =
-        savedRoom === msg.roomCode.toUpperCase() && savedToken
-          ? { ...msg, playerToken: savedToken }
-          : msg;
-      ws.send(JSON.stringify(payload));
-      return;
-    }
+      if (ws.readyState === WebSocket.CONNECTING) {
+        pendingQueueRef.current.push(msg);
+        return;
+      }
 
-    ws.send(JSON.stringify(msg));
-  }, []);
+      if (ws.readyState !== WebSocket.OPEN) {
+        setErrorMessage('Connection lost — reconnecting to table...');
+        return;
+      }
+
+      ws.send(JSON.stringify(prepareOutgoingPayload(msg)));
+    },
+    [prepareOutgoingPayload]
+  );
 
   return {
     connected,

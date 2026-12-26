@@ -200,9 +200,175 @@ export function getLegalCardIds(
 }
 
 /**
+ * Checks whether `cards` form a valid consecutive same-suit run of 3+ cards
+ * (Ace-high ordering: A > K > Q > J > 10 > ... > 2; no pairs or three-of-a-kind).
+ */
+export function isValidRunSet(cards: Card[]): boolean {
+  if (cards.length < 3) {
+    return false;
+  }
+  const suit = cards[0].suit;
+  if (!cards.every((c) => c.suit === suit)) {
+    return false;
+  }
+  const values = cards.map((c) => rankValue(c.rank)).sort((a, b) => b - a);
+  for (let i = 1; i < values.length; i++) {
+    if (values[i - 1] - values[i] !== 1) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Returns maximal consecutive runs of 3+ cards of the same suit ("sets", e.g. A-K-Q-J)
+ * in `hand` whenever the player is VOID in the current trick's lead suit (Round 2+ only).
+ * Each returned run is sorted highest-rank first. Three-of-a-kind / four-of-a-kind are excluded.
+ */
+export function getVoidSets(
+  hand: Card[],
+  currentTrick: TrickPlay[],
+  roundNumber = 2
+): Card[][] {
+  if (roundNumber <= 1 || currentTrick.length === 0 || hand.length < 3) {
+    return [];
+  }
+  const leadSuit = currentTrick[0].card.suit;
+  if (hand.some((c) => c.suit === leadSuit)) {
+    return [];
+  }
+
+  const bySuit = new Map<Suit, Card[]>();
+  for (const card of hand) {
+    const bucket = bySuit.get(card.suit) ?? [];
+    bucket.push(card);
+    bySuit.set(card.suit, bucket);
+  }
+
+  const suitOrder: Record<Suit, number> = {
+    spades: 0,
+    hearts: 1,
+    clubs: 2,
+    diamonds: 3,
+  };
+
+  const runs: Card[][] = [];
+  for (const cards of bySuit.values()) {
+    if (cards.length < 3) continue;
+    const sorted = [...cards].sort((a, b) => rankValue(b.rank) - rankValue(a.rank));
+
+    let currentRun: Card[] = [sorted[0]];
+    for (let i = 1; i < sorted.length; i++) {
+      const prevVal = rankValue(currentRun[currentRun.length - 1].rank);
+      const currVal = rankValue(sorted[i].rank);
+      if (prevVal - currVal === 1) {
+        currentRun.push(sorted[i]);
+      } else if (prevVal !== currVal) {
+        if (currentRun.length >= 3) {
+          runs.push(currentRun);
+        }
+        currentRun = [sorted[i]];
+      }
+    }
+    if (currentRun.length >= 3) {
+      runs.push(currentRun);
+    }
+  }
+
+  runs.sort((a, b) => {
+    if (b.length !== a.length) return b.length - a.length;
+    const highDiff = rankValue(b[0].rank) - rankValue(a[0].rank);
+    if (highDiff !== 0) return highDiff;
+    return suitOrder[a[0].suit] - suitOrder[b[0].suit];
+  });
+  return runs;
+}
+
+/**
+ * Validates either a single legal card play or a 3+ consecutive same-suit set when void (Round 2+ only).
+ */
+export function validatePlayCards(
+  hand: Card[],
+  cardIds: string[],
+  isPlayersTurn: boolean,
+  isOpeningAceOfSpades: boolean,
+  currentTrick: TrickPlay[],
+  roundNumber = 2
+): { valid: boolean; error?: string } {
+  if (!isPlayersTurn || hand.length === 0) {
+    return { valid: false, error: 'It is not your turn.' };
+  }
+
+  if (cardIds.length === 0) {
+    return { valid: false, error: 'Select at least one card to play.' };
+  }
+
+  const uniqueIds = new Set(cardIds);
+  if (uniqueIds.size !== cardIds.length) {
+    return { valid: false, error: 'Duplicate cards cannot be played.' };
+  }
+
+  if (cardIds.length === 1) {
+    const legalIds = getLegalCardIds(hand, isPlayersTurn, isOpeningAceOfSpades, currentTrick);
+    if (!legalIds.includes(cardIds[0])) {
+      if (isOpeningAceOfSpades) {
+        return { valid: false, error: 'You must play the Ace of Spades (♠A) to start the game.' };
+      }
+      return { valid: false, error: 'You must follow the lead suit if you hold one.' };
+    }
+    return { valid: true };
+  }
+
+  if (isOpeningAceOfSpades || roundNumber <= 1) {
+    return { valid: false, error: 'Sets cannot be played on the first round.' };
+  }
+
+  if (currentTrick.length === 0) {
+    return { valid: false, error: 'Sets can only be given when void in the lead suit.' };
+  }
+
+  const leadSuit = currentTrick[0].card.suit;
+  if (hand.some((c) => c.suit === leadSuit)) {
+    return { valid: false, error: 'You must follow the lead suit if you hold one.' };
+  }
+
+  if (cardIds.length < 3) {
+    return { valid: false, error: 'A set must contain 3 or more consecutive cards of the same suit.' };
+  }
+
+  const selectedCards: Card[] = [];
+  for (const id of cardIds) {
+    const found = hand.find((c) => c.id === id);
+    if (!found) {
+      return { valid: false, error: 'Card not found in hand.' };
+    }
+    selectedCards.push(found);
+  }
+
+  const firstSuit = selectedCards[0].suit;
+  if (!selectedCards.every((c) => c.suit === firstSuit)) {
+    return {
+      valid: false,
+      error: 'All cards in a set must be the same suit (e.g. A, K, Q, J of one suit).',
+    };
+  }
+
+  if (!isValidRunSet(selectedCards)) {
+    return {
+      valid: false,
+      error: 'A set must be consecutive cards of the same suit (e.g. A, K, Q, J).',
+    };
+  }
+
+  return { valid: true };
+}
+
+/**
  * Resolves a trick according to the exact rules:
  * - Identify the player who played the highest-ranked card of the lead suit.
- * - If a void player played an off-suit card (`play.card.suit !== leadSuit`),
+ * - On Round 1 (opened with Ace of Spades), void players may play any card without
+ *   causing a pickup: the trick always resolves as 'CLEARED' and the ♠A player leads next.
+ * - From Round 2 onward, if a void player played an off-suit card (`play.card.suit !== leadSuit`),
  *   outcome is 'PICKUP': the highest lead-suit player must take ALL played cards
  *   into their hand and lead the next round.
  * - If everyone followed the lead suit, outcome is 'CLEARED': all played cards
@@ -219,7 +385,11 @@ export function resolveTrick(
 
   const leadSuit = trick[0].card.suit;
   const leadSuitPlays = trick.filter((p) => p.card.suit === leadSuit);
-  const offSuitPlay = trick.find((p) => p.card.suit !== leadSuit) ?? null;
+  const isFirstRoundAceTrick =
+    roundNumber === 1 && trick[0].card.id === ACE_OF_SPADES_ID;
+  const offSuitPlay = isFirstRoundAceTrick
+    ? null
+    : (trick.find((p) => p.card.suit !== leadSuit) ?? null);
 
   let highestLeadPlay = leadSuitPlays[0];
   for (const play of leadSuitPlays) {
@@ -248,8 +418,8 @@ export function resolveTrick(
 }
 
 /**
- * Ranks players by fewest cards remaining in hand.
- * The winner is the player with 0 cards left!
+ * Ranks players by finish order (1st player to empty their hand = Rank #1),
+ * with the final remaining player ranked last.
  */
 export function computeRankings(
   players: Array<{
@@ -259,30 +429,33 @@ export function computeRankings(
     isBot: boolean;
     hand: Card[];
     pickupsCount: number;
+    finishPosition: number | null;
   }>
 ): PlayerRanking[] {
   const sorted = [...players].sort((a, b) => {
+    const aFinished = a.finishPosition !== null;
+    const bFinished = b.finishPosition !== null;
+    if (aFinished && bFinished) {
+      return (a.finishPosition as number) - (b.finishPosition as number);
+    }
+    if (aFinished) return -1;
+    if (bFinished) return 1;
     if (a.hand.length !== b.hand.length) {
       return a.hand.length - b.hand.length;
     }
     return a.pickupsCount - b.pickupsCount;
   });
 
-  let currentRank = 1;
-  return sorted.map((player, index) => {
-    if (index > 0 && player.hand.length > sorted[index - 1].hand.length) {
-      currentRank = index + 1;
-    }
-    return {
-      playerId: player.id,
-      name: player.name,
-      avatarId: player.avatarId,
-      isBot: player.isBot,
-      cardsRemaining: player.hand.length,
-      pickupsCount: player.pickupsCount,
-      rank: currentRank,
-    };
-  });
+  return sorted.map((player, index) => ({
+    playerId: player.id,
+    name: player.name,
+    avatarId: player.avatarId,
+    isBot: player.isBot,
+    cardsRemaining: player.hand.length,
+    pickupsCount: player.pickupsCount,
+    finishPosition: player.finishPosition,
+    rank: index + 1,
+  }));
 }
 
 export interface BotPlayContext {
@@ -381,4 +554,198 @@ export function chooseBotCard(
   return [...legalCards].sort(
     (a, b) => rankValue(a.rank) - rankValue(b.rank)
   )[0];
+}
+
+/**
+ * Selects 1 card (or a 3+ consecutive same-suit set when void from Round 2+) for a bot turn.
+ */
+export function chooseBotCards(
+  hand: Card[],
+  isOpeningAceOfSpades: boolean,
+  currentTrick: TrickPlay[],
+  context: BotPlayContext = {
+    suitLeadCounts: { spades: 0, hearts: 0, diamonds: 0, clubs: 0 },
+    nextPlayerVoidSuits: [],
+  },
+  roundNumber = 2
+): Card[] {
+  if (!isOpeningAceOfSpades && roundNumber > 1 && currentTrick.length > 0) {
+    const voidSets = getVoidSets(hand, currentTrick, roundNumber);
+    if (voidSets.length > 0) {
+      return voidSets[0];
+    }
+  }
+  return [chooseBotCard(hand, isOpeningAceOfSpades, currentTrick, context)];
+}
+
+export function generateSixDigitRoomCode(): string {
+  return String(Math.floor(100000 + Math.random() * 900000));
+}
+
+/**
+ * Extracts a normalized room code from raw input, invite text, or full invite URLs.
+ */
+export function extractRoomCode(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+
+  try {
+    if (
+      trimmed.includes('://') ||
+      trimmed.includes('room=') ||
+      trimmed.includes('code=') ||
+      trimmed.includes('/room/')
+    ) {
+      const urlLike = trimmed.includes('://')
+        ? trimmed
+        : `https://inbawk.local/${trimmed.replace(/^\/+/, '')}`;
+      const parsed = new URL(urlLike);
+      const fromQuery =
+        parsed.searchParams.get('room') || parsed.searchParams.get('code');
+      if (fromQuery) {
+        return fromQuery.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 8);
+      }
+      const pathMatch = parsed.pathname.match(/\/room\/([a-zA-Z0-9]+)/i);
+      if (pathMatch?.[1]) {
+        return pathMatch[1].toUpperCase().slice(0, 8);
+      }
+    }
+  } catch {
+    // Fall back to alphanumeric cleanup below
+  }
+
+  const digitsMatch = trimmed.match(/\b(\d{6})\b/);
+  if (digitsMatch && trimmed.length > 6) {
+    return digitsMatch[1];
+  }
+
+  const embeddedMatch = trimmed.match(/\b([A-HJ-NP-Z2-9]{6})\b/i);
+  if (embeddedMatch && trimmed.length > 8) {
+    return embeddedMatch[1].toUpperCase();
+  }
+
+  return trimmed.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 8);
+}
+
+/**
+ * Builds the player-facing table status message from room state and viewer hand.
+ */
+export function buildStatusMessage(params: {
+  phase: import('./types').GamePhase;
+  maxPlayers: number;
+  players: Array<{
+    id: string;
+    name: string;
+    avatarId: number;
+    isBot: boolean;
+    seatIndex: number;
+    handCount: number;
+    pickupsCount: number;
+    finishPosition: number | null;
+  }>;
+  viewerId: string;
+  viewerHand: Card[];
+  currentTurnSeatIndex: number | null;
+  currentTrick: TrickPlay[];
+  lastResolution: TrickResolution | null;
+  blindPick: import('./types').BlindPickInfo | null;
+  roundNumber: number;
+}): string {
+  const {
+    phase,
+    maxPlayers,
+    players,
+    viewerId,
+    viewerHand,
+    currentTurnSeatIndex,
+    currentTrick,
+    lastResolution,
+    blindPick,
+    roundNumber,
+  } = params;
+
+  if (phase === 'LOBBY') {
+    const missing = maxPlayers - players.length;
+    if (missing > 0) {
+      return `Waiting for ${missing} more ${missing === 1 ? 'player' : 'players'} to join`;
+    }
+    return 'All seats filled — host can start the deal';
+  }
+
+  if (phase === 'ACE_OF_SPADES_START') {
+    const starter = players.find((p) => p.seatIndex === currentTurnSeatIndex);
+    if (starter?.id === viewerId) {
+      return 'You hold the Ace of Spades — slide ♠A up to start';
+    }
+    return `Waiting for ${starter?.name ?? 'starting player'} to play the Ace of Spades (♠A)`;
+  }
+
+  if (phase === 'BLIND_PICK' && blindPick) {
+    if (blindPick.pickerId === viewerId) {
+      return `You played the higher card with 1 card left — pick 1 hidden card from ${blindPick.targetName}`;
+    }
+    if (blindPick.targetId === viewerId) {
+      return `${blindPick.pickerName} played the higher card with 1 card left and is picking 1 of your cards`;
+    }
+    return `${blindPick.pickerName} must pick 1 hidden card from ${blindPick.targetName}`;
+  }
+
+  if (phase === 'TRICK_RESOLVED' && lastResolution) {
+    if (lastResolution.outcome === 'PICKUP') {
+      const takerLabel =
+        lastResolution.takerId === viewerId ? 'You' : lastResolution.takerName;
+      const triggerLabel =
+        lastResolution.triggerPlayerId === viewerId
+          ? 'You'
+          : (lastResolution.triggerPlayerName ?? 'A void player');
+      return `${triggerLabel} played off-suit — ${takerLabel} must pick up all ${lastResolution.cardCount} cards and play again`;
+    }
+    const leaderLabel =
+      lastResolution.takerId === viewerId
+        ? 'You lead'
+        : `${lastResolution.takerName} leads`;
+    return `Round ${lastResolution.roundNumber} cleared (${lastResolution.highestLeadRank} high) — ${leaderLabel} next`;
+  }
+
+  if (phase === 'GAME_OVER') {
+    const ranked = [...players].sort((a, b) => {
+      const aFin = a.finishPosition !== null;
+      const bFin = b.finishPosition !== null;
+      if (aFin && bFin) return (a.finishPosition as number) - (b.finishPosition as number);
+      if (aFin) return -1;
+      if (bFin) return 1;
+      if (a.handCount !== b.handCount) return a.handCount - b.handCount;
+      return a.pickupsCount - b.pickupsCount;
+    });
+    if (ranked.length === 0) return 'Game finished';
+    const winner = ranked[0];
+    const last = ranked[ranked.length - 1];
+    return `Match Complete — ${winner.name} finished 1st · ${last.name} left holding ${last.handCount} ${last.handCount === 1 ? 'card' : 'cards'}`;
+  }
+
+  const currentPlayer =
+    currentTurnSeatIndex !== null
+      ? players.find((p) => p.seatIndex === currentTurnSeatIndex) ?? null
+      : null;
+  if (!currentPlayer) return 'Playing';
+
+  const leadSuit = currentTrick[0]?.card.suit ?? null;
+  if (currentPlayer.id === viewerId) {
+    if (!leadSuit) {
+      return 'Your turn — lead any card from your hand';
+    }
+    const hasLeadSuit = viewerHand.some((c) => c.suit === leadSuit);
+    if (hasLeadSuit) {
+      return `Your turn — follow ${SUIT_SYMBOLS[leadSuit]} ${SUIT_LABELS[leadSuit]}`;
+    }
+    const hasVoidSet = getVoidSets(viewerHand, currentTrick, roundNumber).length > 0;
+    if (roundNumber === 1 && currentTrick[0]?.card.id === ACE_OF_SPADES_ID) {
+      return 'Your turn — void in ♠ Spades, play any card safely (no pickup in Round 1)';
+    }
+    return hasVoidSet
+      ? `Your turn — void in ${SUIT_SYMBOLS[leadSuit]} ${SUIT_LABELS[leadSuit]}, play any card or give a same-suit set`
+      : `Your turn — void in ${SUIT_SYMBOLS[leadSuit]} ${SUIT_LABELS[leadSuit]}, play any card to force a pickup`;
+  }
+
+  return `${currentPlayer.name}'s turn`;
 }

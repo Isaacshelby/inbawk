@@ -26,6 +26,7 @@ export type GamePhase =
   | 'ACE_OF_SPADES_START'
   | 'PLAYING'
   | 'TRICK_RESOLVED'
+  | 'BLIND_PICK'
   | 'GAME_OVER';
 
 export interface TrickPlay {
@@ -48,6 +49,15 @@ export interface TrickResolution {
   plays: TrickPlay[];
 }
 
+export interface BlindPickInfo {
+  pickerId: string;
+  pickerName: string;
+  targetId: string;
+  targetName: string;
+  targetCardCount: number;
+  selectedIndex?: number | null;
+}
+
 export interface PublicPlayer {
   id: string;
   name: string;
@@ -58,6 +68,8 @@ export interface PublicPlayer {
   connected: boolean;
   cardCount: number;
   pickupsCount: number;
+  finished: boolean;
+  finishPosition: number | null;
   hasAceOfSpadesHidden: boolean;
 }
 
@@ -68,6 +80,7 @@ export interface PlayerRanking {
   isBot: boolean;
   cardsRemaining: number;
   pickupsCount: number;
+  finishPosition: number | null;
   rank: number;
 }
 
@@ -86,6 +99,7 @@ export interface ClientGameState {
   leadSuit: Suit | null;
   currentTrick: TrickPlay[];
   lastResolution: TrickResolution | null;
+  blindPick: BlindPickInfo | null;
   roundNumber: number;
   asideCardCount: number;
   discardedCardCount: number;
@@ -99,12 +113,14 @@ export type ClientMessage =
   | { type: 'room:join'; roomCode: string; playerName: string; avatarId: number; playerToken?: string }
   | { type: 'room:reconnect'; roomCode: string; playerToken: string }
   | { type: 'room:update_settings'; maxPlayers: number }
-  | { type: 'room:add_bot' }
+  | { type: 'room:add_bot'; count?: number }
   | { type: 'room:remove_bot'; playerId: string }
   | { type: 'room:replace_disconnected_with_bot'; playerId: string }
   | { type: 'room:start_game' }
   | { type: 'room:leave' }
   | { type: 'game:play_card'; cardId: string }
+  | { type: 'game:play_set'; cardIds: string[] }
+  | { type: 'game:pick_blind_card'; cardIndex: number }
   | { type: 'game:play_again' };
 
 export type ServerMessage =

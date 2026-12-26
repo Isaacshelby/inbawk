@@ -11,18 +11,18 @@ export const RulesModal: React.FC<RulesModalProps> = ({ open, onClose }) => {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4"
+      className="absolute inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="rules-modal-title"
     >
-      <div className="w-full max-w-2xl bg-[#0F2018] border border-stone-700/80 rounded-xl shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-stone-800">
+      <div className="w-full max-w-2xl max-h-full flex flex-col bg-[#0F2018] border border-stone-700/80 rounded-xl shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-3 border-b border-stone-800 shrink-0">
           <h2
             id="rules-modal-title"
             className="font-display text-xl font-bold text-stone-100"
           >
-            Royal Spades — Official Table Rules
+            Inbawk — Official Table Rules
           </h2>
           <button
             type="button"
@@ -34,26 +34,26 @@ export const RulesModal: React.FC<RulesModalProps> = ({ open, onClose }) => {
           </button>
         </div>
 
-        <div className="px-6 py-5 grid grid-cols-1 sm:grid-cols-2 gap-5 text-sm text-stone-300 leading-relaxed max-h-[75vh] overflow-y-auto">
-          <div className="space-y-1.5">
+        <div className="flex-1 min-h-0 px-5 py-4 grid grid-cols-2 gap-4 text-xs sm:text-sm text-stone-300 leading-relaxed overflow-y-auto">
+          <div className="space-y-1">
             <h3 className="font-semibold text-amber-300">
               1. Equal Deal (3–8 Players)
             </h3>
             <p>
               A standard 52-card deck is shuffled and dealt equally to all players.
-              Any leftover cards are set aside unused. Arrange your own cards by
-              suit, rank, or drag to reorder.
+              Leftover cards are set aside unused. Slide a card upward to play it.
             </p>
           </div>
 
           <div className="space-y-1.5">
             <h3 className="font-semibold text-amber-300">
-              2. Ace of Spades Start
+              2. Ace of Spades Start (Safe Round 1)
             </h3>
             <p>
-              Whoever holds the <strong>Ace of Spades (♠A)</strong> must play it as
-              the opening card of the match. Play proceeds clockwise from that
-              player.
+              Whoever holds the <strong>Ace of Spades (♠A)</strong> opens Round 1.
+              In this first round only, players who have no Spades play 1 card
+              (sets cannot be played in Round 1) without forcing a pickup—all
+              cards clear and the ♠A player leads Round 2.
             </p>
           </div>
 
@@ -62,10 +62,12 @@ export const RulesModal: React.FC<RulesModalProps> = ({ open, onClose }) => {
               3. Follow Suit & Void Pickups
             </h3>
             <p>
-              Follow the lead suit if you hold it. If you are <strong>VOID</strong>{' '}
-              in that suit, play any card! The round stops immediately and the
-              player with the <strong>highest card of the lead suit</strong> must
-              take all played cards into their hand and lead again.
+              Follow the lead suit if you hold it. From Round 2 onward, if you are{' '}
+              <strong>VOID</strong> in that suit, play any card—or give a{' '}
+              <strong>set of 3+ consecutive cards of the same suit</strong>{' '}
+              (like ♠A-K-Q-J, not three-of-a-kind like three 5s), and choose how
+              many cards from the set to give. The highest lead-suit player takes
+              all played cards and leads again.
             </p>
           </div>
 
@@ -83,18 +85,21 @@ export const RulesModal: React.FC<RulesModalProps> = ({ open, onClose }) => {
             </p>
           </div>
 
-          <div className="sm:col-span-2 pt-3 border-t border-stone-800 space-y-1.5">
+          <div className="col-span-2 pt-3 border-t border-stone-800 space-y-1">
             <h3 className="font-semibold text-amber-300">
-              5. How to Win
+              5. Finishing Order &amp; Final 2-Player Rule
             </h3>
             <p>
-              Your goal is to empty your hand. The first player left with{' '}
-              <strong>no cards remaining (0 cards)</strong> wins the match!
+              Players finish as soon as they empty their hands, and the match
+              continues until only <strong>1 player</strong> remains holding cards.
+              When 2 players remain, if the player with 1 card plays the higher
+              card in a cleared round, they must pick 1 hidden card from the other
+              player without seeing it.
             </p>
           </div>
         </div>
 
-        <div className="px-6 py-3.5 border-t border-stone-800 flex justify-end">
+        <div className="shrink-0 px-5 py-3 border-t border-stone-800 flex justify-end">
           <button
             type="button"
             onClick={onClose}
